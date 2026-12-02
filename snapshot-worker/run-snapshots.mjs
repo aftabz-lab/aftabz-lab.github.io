@@ -52,6 +52,7 @@ function clean(value) {
 export function visitSnapshotUsesDriveOnly(payload, folderId = VISIT_DRIVE_FOLDER_ID) {
   const data = payload?.data || payload?.visitDashboard || null;
   const metadata = data?.metadata || null;
+  const responseMonth = clean(metadata?.snapshotDate).match(/^(\d{4}-\d{2})-\d{2}$/)?.[1] || "";
   return Boolean(
     metadata
       && metadata.localSource === true
@@ -59,6 +60,9 @@ export function visitSnapshotUsesDriveOnly(payload, folderId = VISIT_DRIVE_FOLDE
       && clean(metadata.scheduleSource) === "selected Google Drive folder"
       && clean(metadata.responseFile)
       && clean(metadata.scheduleFile)
+      && responseMonth
+      && Object.values(data?.details || {}).some(detail => (detail?.planned || [])
+        .some(plan => clean(plan.plannedDate).startsWith(responseMonth + "-")))
   );
 }
 
@@ -585,7 +589,7 @@ async function runPage(browser, baseUrl, name, initialTimes, auth) {
     // The unattended Visit publisher must never create a fresh cloud snapshot
     // with a visit plan inherited from repository-built dashboard data.  Let
     // the page keep its last good snapshot, but reject the cloud write unless
-    // both response and schedule metadata confirm the requested Drive folder.
+    // both inputs confirm the requested Drive folder and reporting month.
     if (enforceVisitDriveOnly) {
       const nativeFetch = window.fetch.bind(window);
       window.fetch = async (input, init = {}) => {
@@ -598,6 +602,7 @@ async function runPage(browser, baseUrl, name, initialTimes, auth) {
           if (record?.snapshot_key === "visit") {
             const data = record?.payload?.data || record?.payload?.visitDashboard || null;
             const metadata = data?.metadata || null;
+            const responseMonth = String(metadata?.snapshotDate || "").trim().match(/^(\d{4}-\d{2})-\d{2}$/)?.[1] || "";
             const driveOnly = Boolean(
               metadata
                 && metadata.localSource === true
@@ -605,9 +610,12 @@ async function runPage(browser, baseUrl, name, initialTimes, auth) {
                 && String(metadata.scheduleSource || "").trim() === "selected Google Drive folder"
                 && String(metadata.responseFile || "").trim()
                 && String(metadata.scheduleFile || "").trim()
+                && responseMonth
+                && Object.values(data?.details || {}).some(detail => (detail?.planned || [])
+                  .some(plan => String(plan.plannedDate || "").trim().startsWith(responseMonth + "-")))
             );
             if (!driveOnly) {
-              throw new Error(`Drive source error: Visit snapshot rejected. Both the response export and Zonal/RHO visit plan must come from Google Drive folder ${folderId}; repository data is not accepted.`);
+              throw new Error(`Drive source error: Visit snapshot rejected. Both the response export and Zonal/RHO visit plan must come from Google Drive folder ${folderId} and cover the same reporting month; repository data is not accepted.`);
             }
           }
         }
@@ -756,11 +764,14 @@ async function selfTest() {
         scheduleSource: "selected Google Drive folder",
         responseFile: "Store_Operations_Compliance_Audit_responses_2026-09-01.xlsx",
         scheduleFile: "Master_Github_Compiled Visit Schedule_September 2026_Both.xlsx",
+        snapshotDate: "2026-09-01",
       },
+      details: { officer: { planned: [{ plannedDate: "2026-09-02" }] } },
     },
   };
   if (!visitSnapshotUsesDriveOnly(driveOnlyVisit)
-      || visitSnapshotUsesDriveOnly({ data: { metadata: { ...driveOnlyVisit.data.metadata, scheduleSource: "dashboard visit-plan snapshot" } } })) {
+      || visitSnapshotUsesDriveOnly({ data: { ...driveOnlyVisit.data, metadata: { ...driveOnlyVisit.data.metadata, scheduleSource: "dashboard visit-plan snapshot" } } })
+      || visitSnapshotUsesDriveOnly({ data: { ...driveOnlyVisit.data, details: { officer: { planned: [{ plannedDate: "2026-10-01" }] } } } })) {
     throw new Error("Visit Drive-only snapshot validation failed.");
   }
 
