@@ -52,7 +52,7 @@ function clean(value) {
 export function visitSnapshotUsesDriveOnly(payload, folderId = VISIT_DRIVE_FOLDER_ID) {
   const data = payload?.data || payload?.visitDashboard || null;
   const metadata = data?.metadata || null;
-  const responseMonth = clean(metadata?.snapshotDate).match(/^(\d{4}-\d{2})-\d{2}$/)?.[1] || "";
+  const planMonth = clean(metadata?.planMonth || metadata?.snapshotDate).match(/^(\d{4}-\d{2})(?:-\d{2})?$/)?.[1] || "";
   return Boolean(
     metadata
       && metadata.localSource === true
@@ -60,9 +60,9 @@ export function visitSnapshotUsesDriveOnly(payload, folderId = VISIT_DRIVE_FOLDE
       && clean(metadata.scheduleSource) === "selected Google Drive folder"
       && clean(metadata.responseFile)
       && clean(metadata.scheduleFile)
-      && responseMonth
+      && planMonth
       && Object.values(data?.details || {}).some(detail => (detail?.planned || [])
-        .some(plan => clean(plan.plannedDate).startsWith(responseMonth + "-")))
+        .some(plan => clean(plan.plannedDate).startsWith(planMonth + "-")))
   );
 }
 
@@ -568,7 +568,7 @@ const PAGE_DEFINITIONS = Object.freeze({
 function isErrorStatus(status) {
   const text = clean(status?.text).toLowerCase();
   return status?.kind === "error"
-    || /drive error|source error|no workbook|no current workbook|no match|authorization expired|publisher login required/.test(text);
+    || /drive error|source error|no workbook|no current workbook|no match|no (?:reusable )?planned visits|no accepted response rows|authorization expired|publisher login required/.test(text);
 }
 
 async function runPage(browser, baseUrl, name, initialTimes, auth) {
@@ -602,7 +602,7 @@ async function runPage(browser, baseUrl, name, initialTimes, auth) {
           if (record?.snapshot_key === "visit") {
             const data = record?.payload?.data || record?.payload?.visitDashboard || null;
             const metadata = data?.metadata || null;
-            const responseMonth = String(metadata?.snapshotDate || "").trim().match(/^(\d{4}-\d{2})-\d{2}$/)?.[1] || "";
+            const planMonth = String(metadata?.planMonth || metadata?.snapshotDate || "").trim().match(/^(\d{4}-\d{2})(?:-\d{2})?$/)?.[1] || "";
             const driveOnly = Boolean(
               metadata
                 && metadata.localSource === true
@@ -610,12 +610,12 @@ async function runPage(browser, baseUrl, name, initialTimes, auth) {
                 && String(metadata.scheduleSource || "").trim() === "selected Google Drive folder"
                 && String(metadata.responseFile || "").trim()
                 && String(metadata.scheduleFile || "").trim()
-                && responseMonth
+                && planMonth
                 && Object.values(data?.details || {}).some(detail => (detail?.planned || [])
-                  .some(plan => String(plan.plannedDate || "").trim().startsWith(responseMonth + "-")))
+                  .some(plan => String(plan.plannedDate || "").trim().startsWith(planMonth + "-")))
             );
             if (!driveOnly) {
-              throw new Error(`Drive source error: Visit snapshot rejected. Both the response export and Zonal/RHO visit plan must come from Google Drive folder ${folderId} and cover the same reporting month; repository data is not accepted.`);
+              throw new Error(`Drive source error: Visit snapshot rejected. Both files must come from Google Drive folder ${folderId}, and the Zonal/RHO plan must cover the selected reporting month; repository data is not accepted.`);
             }
           }
         }
@@ -765,6 +765,8 @@ async function selfTest() {
         responseFile: "Store_Operations_Compliance_Audit_responses_2026-09-01.xlsx",
         scheduleFile: "Master_Github_Compiled Visit Schedule_September 2026_Both.xlsx",
         snapshotDate: "2026-09-01",
+        latestResponseDate: "2026-08-31",
+        planMonth: "2026-09",
       },
       details: { officer: { planned: [{ plannedDate: "2026-09-02" }] } },
     },
@@ -773,6 +775,10 @@ async function selfTest() {
       || visitSnapshotUsesDriveOnly({ data: { ...driveOnlyVisit.data, metadata: { ...driveOnlyVisit.data.metadata, scheduleSource: "dashboard visit-plan snapshot" } } })
       || visitSnapshotUsesDriveOnly({ data: { ...driveOnlyVisit.data, details: { officer: { planned: [{ plannedDate: "2026-10-01" }] } } } })) {
     throw new Error("Visit Drive-only snapshot validation failed.");
+  }
+  if (!isErrorStatus({ kind: "", text: "Saved snapshot: The visit plan has no planned visits for November 2026." })
+      || isErrorStatus({ kind: "live", text: "Google Drive live" })) {
+    throw new Error("Visit plan error must stop promptly instead of waiting for the live timeout.");
   }
 
   const schemaPath = path.join(REPOS, "zone", "config", "schema.json");
